@@ -1,0 +1,10 @@
+.venv/
+venv/
+.env
+.env.*
+seed_admins.json
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.git/

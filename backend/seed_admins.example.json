@@ -1,0 +1,14 @@
+[
+  {
+    "username": "admin01",
+    "password": "ReplaceWithStrongPassword01!",
+    "room_code": "RM01-AX7K",
+    "display_name": "Presenter 1"
+  },
+  {
+    "username": "admin02",
+    "password": "ReplaceWithStrongPassword02!",
+    "room_code": "RM02-BT9M",
+    "display_name": "Presenter 2"
+  }
+]
