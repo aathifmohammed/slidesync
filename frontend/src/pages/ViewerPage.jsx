@@ -13,12 +13,30 @@ export default function ViewerPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [started, setStarted] = useState(false);
   const [aspectRatio, setAspectRatio] = useState(16 / 9);
-  const [viewport, setViewport] = useState(() => ({
-    w: window.innerWidth,
-    h: window.innerHeight,
+  const [stageSize, setStageSize] = useState(() => ({
+    w: window.visualViewport?.width || window.innerWidth,
+    h: window.visualViewport?.height || window.innerHeight,
   }));
 
   const wakeLockRef = useRef(null);
+  const stageRef = useRef(null);
+
+  const measureStage = useCallback(() => {
+    const el = stageRef.current;
+    if (el) {
+      const style = window.getComputedStyle(el);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const w = Math.max(100, el.clientWidth - padX);
+      const h = Math.max(100, el.clientHeight - padY);
+      setStageSize({ w, h });
+      return;
+    }
+    setStageSize({
+      w: Math.max(100, window.visualViewport?.width || window.innerWidth),
+      h: Math.max(100, window.visualViewport?.height || window.innerHeight),
+    });
+  }, []);
 
   const releaseWakeLock = useCallback(async () => {
     try {
@@ -33,6 +51,8 @@ export default function ViewerPage() {
     try {
       if (document.fullscreenElement && document.exitFullscreen) {
         await document.exitFullscreen();
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+        await document.webkitExitFullscreen();
       }
     } catch {
       // Ignore exit errors
@@ -69,15 +89,32 @@ export default function ViewerPage() {
     fetchRoomState();
   }, [fetchRoomState]);
 
+  // Accurately track true visible screen size across mobile bars, rotation, and fullscreen
   useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    window.addEventListener("orientationchange", onResize);
+    measureStage();
+
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined" && stageRef.current) {
+      ro = new ResizeObserver(() => measureStage());
+      ro.observe(stageRef.current);
+    }
+
+    const onChange = () => measureStage();
+    window.addEventListener("resize", onChange);
+    window.addEventListener("orientationchange", onChange);
+    document.addEventListener("fullscreenchange", onChange);
+    document.addEventListener("webkitfullscreenchange", onChange);
+    window.visualViewport?.addEventListener("resize", onChange);
+
     return () => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("orientationchange", onResize);
+      ro?.disconnect();
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("orientationchange", onChange);
+      document.removeEventListener("fullscreenchange", onChange);
+      document.removeEventListener("webkitfullscreenchange", onChange);
+      window.visualViewport?.removeEventListener("resize", onChange);
     };
-  }, []);
+  }, [measureStage, started, isLive, checking]);
 
   // Connect viewer WebSocket with auto-reconnect and 25s keepalive PING
   useEffect(() => {
@@ -151,12 +188,14 @@ export default function ViewerPage() {
       const el = document.documentElement;
       if (el.requestFullscreen) {
         await el.requestFullscreen();
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
       }
       if (screen.orientation?.lock) {
         await screen.orientation.lock("landscape");
       }
     } catch {
-      // Expected on iOS Safari; CSS 90deg fallback handles portrait phones
+      // Expected on iOS Safari or when phone rotation lock is on; rotation fallback handles it
     }
     try {
       if (navigator.wakeLock?.request) {
@@ -165,18 +204,22 @@ export default function ViewerPage() {
     } catch {
       // Ignore Wake Lock unsupported errors
     }
+    requestAnimationFrame(() => measureStage());
   };
 
-  // Compute exact fit dimensions inside landscape container (swapping axes on portrait mobile fallback)
-  const isPortraitMobile = viewport.w <= 900 && viewport.h > viewport.w;
-  const boxW = isPortraitMobile ? viewport.h : viewport.w;
-  const boxH = isPortraitMobile ? viewport.w : viewport.h;
-  const pageRenderWidth =
-    boxW / boxH > aspectRatio ? Math.floor(boxH * aspectRatio) : Math.floor(boxW);
+  // Rotate landscape slide 90deg on portrait phones/small tablets so it fills the full screen
+  const shouldRotate = stageSize.h > stageSize.w && stageSize.w <= 900;
+  const availW = shouldRotate ? stageSize.h : stageSize.w;
+  const availH = shouldRotate ? stageSize.w : stageSize.h;
+  const safeRatio = aspectRatio > 0 ? aspectRatio : 16 / 9;
+  const pageRenderWidth = Math.max(
+    100,
+    availW / availH > safeRatio ? Math.floor(availH * safeRatio) : Math.floor(availW)
+  );
 
   if (checking) {
     return (
-      <div className="viewer-stage">
+      <div className="viewer-stage" ref={stageRef}>
         <p className="viewer-message">Connecting to room {normalizedCode}...</p>
       </div>
     );
@@ -184,7 +227,7 @@ export default function ViewerPage() {
 
   if (!isLive || !pdfUrl) {
     return (
-      <div className="viewer-stage">
+      <div className="viewer-stage" ref={stageRef}>
         <div className="viewer-closed">
           <p className="viewer-message-title">Room is currently closed</p>
           <p className="viewer-message">
@@ -199,6 +242,7 @@ export default function ViewerPage() {
     return (
       <div
         className="viewer-stage viewer-tap-overlay"
+        ref={stageRef}
         onClick={enterPresentationMode}
         role="button"
         tabIndex={0}
@@ -214,10 +258,13 @@ export default function ViewerPage() {
     );
   }
 
-  // Zero buttons, zero headers, pure synced slide only
+  // Zero buttons, zero headers, pure responsive fullscreen slide
   return (
-    <div className="viewer-stage">
-      <div className="slide-frame">
+    <div className="viewer-stage" ref={stageRef}>
+      <div
+        className={`slide-frame ${shouldRotate ? "slide-frame-rotated" : ""}`}
+        style={{ width: `${availW}px`, height: `${availH}px` }}
+      >
         <Document file={pdfUrl} loading={null} error={null}>
           <Page
             pageNumber={currentPage}
@@ -225,7 +272,9 @@ export default function ViewerPage() {
             renderTextLayer={false}
             renderAnnotationLayer={false}
             onLoadSuccess={(page) => {
-              if (page?.originalWidth && page?.originalHeight) {
+              if (page?.width && page?.height) {
+                setAspectRatio(page.width / page.height);
+              } else if (page?.originalWidth && page?.originalHeight) {
                 setAspectRatio(page.originalWidth / page.originalHeight);
               }
             }}

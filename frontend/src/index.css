@@ -596,6 +596,10 @@ h1, h2, h3, .brand, .btn, .pill {
 .viewer-stage {
   position: fixed;
   inset: 0;
+  width: 100vw;
+  width: 100dvw;
+  height: 100vh;
+  height: 100dvh;
   background: #000;
   display: flex;
   align-items: center;
@@ -604,6 +608,7 @@ h1, h2, h3, .brand, .btn, .pill {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 .viewer-tap-overlay {
@@ -629,28 +634,35 @@ h1, h2, h3, .brand, .btn, .pill {
 }
 
 .slide-frame {
-  width: 100vw;
-  height: 100vh;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
 }
 
-/* Fallback for portrait phones (iOS Safari or orientation lock) */
-@media (max-width: 900px) and (orientation: portrait) {
-  .slide-frame {
-    width: 100vh;
-    height: 100vw;
-    transform: rotate(90deg);
-    transform-origin: center;
-  }
+.slide-frame-rotated {
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+.slide-frame .react-pdf__Document,
+.slide-frame .react-pdf__Page {
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .react-pdf__Page canvas {
   display: block;
   margin: 0 auto;
   max-width: 100%;
+  max-height: 100%;
   height: auto !important;
 }
 
