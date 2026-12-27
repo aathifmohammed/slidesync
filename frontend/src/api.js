@@ -47,3 +47,74 @@ export async function apiFetch(path, options = {}) {
   }
   return null;
 }
+
+
+// Upload with progress and cancellation (fetch cannot report upload progress, XHR can).
+// onProgress receives { loaded, total, percent, speed (bytes/s), eta (seconds) }.
+export function apiUpload(path, formData, onProgress, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const started = Date.now();
+    const onAbortSignal = () => xhr.abort();
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbortSignal);
+    };
+
+    if (signal?.aborted) {
+      const abortErr = new Error("Upload cancelled");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+      return;
+    }
+
+    if (signal) {
+      signal.addEventListener("abort", onAbortSignal, { once: true });
+    }
+
+    xhr.open("POST", `${API_BASE}${path}`);
+    const token = getStoredToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable || !onProgress) return;
+      const secs = Math.max((Date.now() - started) / 1000, 0.1);
+      const speed = e.loaded / secs;
+      onProgress({
+        loaded: e.loaded,
+        total: e.total,
+        percent: Math.min(100, (e.loaded / e.total) * 100),
+        speed,
+        eta: speed > 0 ? (e.total - e.loaded) / speed : 0,
+      });
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // non-JSON response
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        const err = new Error(data?.detail || `Request failed (${xhr.status})`);
+        err.status = xhr.status;
+        reject(err);
+      }
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("Network error during upload"));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      const abortErr = new Error("Upload cancelled");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+    };
+    xhr.send(formData);
+  });
+}

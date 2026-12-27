@@ -205,6 +205,7 @@ async def list_pdfs(_: dict[str, Any] = Depends(get_current_admin)) -> list[dict
 
 @app.post("/api/pdfs/upload", status_code=status.HTTP_201_CREATED)
 async def upload_pdf_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     admin: dict[str, Any] = Depends(get_current_admin),
@@ -220,6 +221,8 @@ async def upload_pdf_endpoint(
     chunks: list[bytes] = []
     total_size = 0
     while True:
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail="Upload cancelled")
         chunk = await file.read(UPLOAD_CHUNK_BYTES)
         if not chunk:
             break
@@ -253,6 +256,9 @@ async def upload_pdf_endpoint(
             detail="PDF must contain at least 1 page",
         )
 
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail="Upload cancelled")
+
     try:
         blob_name = await asyncio.to_thread(upload_pdf, data)
     except Exception as exc:
@@ -260,6 +266,14 @@ async def upload_pdf_endpoint(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Storage upload failed: {exc}",
         ) from exc
+
+    # If client cancelled while Blob upload was finishing, delete orphan blob and skip DB insert
+    if await request.is_disconnected():
+        try:
+            await asyncio.to_thread(delete_pdf, blob_name)
+        except Exception:
+            pass
+        raise HTTPException(status_code=499, detail="Upload cancelled")
 
     clean_title = (title or "").strip() or filename.rsplit(".", 1)[0]
     doc = {
@@ -271,7 +285,18 @@ async def upload_pdf_endpoint(
     }
 
     db = get_db()
-    result = await db.pdfs.insert_one(doc)
+    try:
+        result = await db.pdfs.insert_one(doc)
+    except Exception as exc:
+        try:
+            await asyncio.to_thread(delete_pdf, blob_name)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save PDF metadata",
+        ) from exc
+
     doc["_id"] = result.inserted_id
     return _serialize_pdf(doc)
 

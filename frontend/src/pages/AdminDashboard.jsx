@@ -2,8 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { Document, Page } from "react-pdf";
 import { QRCodeCanvas } from "qrcode.react";
-import { apiFetch, getWsUrl } from "../api";
+import { apiFetch, apiUpload, getWsUrl } from "../api";
 import { useAuth } from "../context/AuthContext";
+
+function formatBytes(n) {
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function formatEta(s) {
+  if (!isFinite(s) || s <= 0) return "almost done";
+  if (s < 60) return `${Math.ceil(s)}s left`;
+  return `${Math.floor(s / 60)}m ${Math.ceil(s % 60)}s left`;
+}
 
 export default function AdminDashboard() {
   const { admin, token, loading, logout, refreshMe } = useAuth();
@@ -14,6 +25,7 @@ export default function AdminDashboard() {
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadFile, setUploadFile] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -32,6 +44,13 @@ export default function AdminDashboard() {
   const stageRef = useRef(null);
   const fileInputRef = useRef(null);
   const qrCanvasWrapRef = useRef(null);
+  const uploadAbortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -213,32 +232,47 @@ export default function AdminDashboard() {
 
   const joinUrl = `${window.location.origin}/join/${admin.room_code}`;
 
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
+  };
+
   const handleUpload = async (e) => {
     e.preventDefault();
     if (!uploadFile) {
       setErrorMsg("Please select a PDF file.");
       return;
     }
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setErrorMsg("");
     setStatusMsg("");
     setUploading(true);
+    setProgress({ loaded: 0, total: uploadFile.size, percent: 0, speed: 0, eta: 0 });
     try {
       const formData = new FormData();
       formData.append("file", uploadFile);
       if (uploadTitle.trim()) formData.append("title", uploadTitle.trim());
-      const created = await apiFetch("/api/pdfs/upload", {
-        method: "POST",
-        body: formData,
-      });
+      const created = await apiUpload(
+        "/api/pdfs/upload",
+        formData,
+        setProgress,
+        controller.signal
+      );
       setPdfs((prev) => [created, ...prev]);
       setUploadTitle("");
       setUploadFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       setStatusMsg(`Uploaded "${created.title}" (${created.total_pages} pages).`);
     } catch (err) {
-      setErrorMsg(err.message || "Upload failed");
+      if (err?.name === "AbortError") {
+        setStatusMsg("Upload cancelled.");
+      } else {
+        setErrorMsg(err.message || "Upload failed");
+      }
     } finally {
+      uploadAbortRef.current = null;
       setUploading(false);
+      setProgress(null);
     }
   };
 
@@ -477,6 +511,7 @@ export default function AdminDashboard() {
                   placeholder="e.g. Unit 3 - Neural Networks"
                   value={uploadTitle}
                   onChange={(e) => setUploadTitle(e.target.value)}
+                  disabled={uploading}
                 />
               </label>
 
@@ -488,13 +523,42 @@ export default function AdminDashboard() {
                   accept="application/pdf"
                   className="input"
                   onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                  disabled={uploading}
                   required
                 />
               </label>
 
-              <button type="submit" className="btn btn-primary" disabled={uploading}>
-                {uploading ? "Uploading..." : "Upload PDF"}
-              </button>
+              <div className="upload-actions">
+                <button type="submit" className="btn btn-primary" disabled={uploading}>
+                  {uploading ? "Uploading..." : "Upload PDF"}
+                </button>
+                {uploading && (
+                  <button
+                    type="button"
+                    className="btn btn-outline-danger"
+                    onClick={handleCancelUpload}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+
+              {uploading && progress && (
+                <div className="tube-wrap" role="progressbar" aria-valuenow={Math.round(progress.percent)} aria-valuemin={0} aria-valuemax={100}>
+                  <div className="tube">
+                    <div className="tube-fill" style={{ width: `${progress.percent}%` }} />
+                    <span className="tube-pct">{Math.round(progress.percent)}%</span>
+                  </div>
+                  <div className="tube-meta">
+                    <span>{formatBytes(progress.loaded)} / {formatBytes(progress.total)}</span>
+                    <span>
+                      {progress.percent >= 100
+                        ? "Processing PDF..."
+                        : `${formatBytes(progress.speed)}/s · ${formatEta(progress.eta)}`}
+                    </span>
+                  </div>
+                </div>
+              )}
             </form>
           </section>
 
